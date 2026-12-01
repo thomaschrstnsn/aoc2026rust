@@ -1,62 +1,27 @@
-use std::collections::HashMap;
-
 advent_of_code::solution!(1);
 
-#[derive(Clone, PartialEq, Eq, Hash, Copy)]
-struct Id<const LENGTH: usize> {
-    uid: [u8; LENGTH],
-}
+const SLOTS: usize = 1000;
 
-impl<const LENGTH: usize> std::fmt::Debug for Id<LENGTH> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s: String = self.uid.iter().map(|&b| b as char).collect();
-        f.debug_tuple("Id").field(&s).finish()
-    }
-}
-
-impl<const LENGTH: usize> Id<LENGTH> {
-    fn new(uid: [u8; LENGTH]) -> Self {
-        Self { uid }
-    }
-
-    fn from_str(s: &str) -> Option<Self> {
-        let bytes = s.as_bytes();
+fn count<const LENGTH: usize>(input: &str) -> Option<[u16; SLOTS]> {
+    const { assert!(LENGTH <= 3, "counts array holds at most 3-digit ids") };
+    let mut counts = [0u16; SLOTS];
+    for bytes in input.as_bytes().split(|&b| b == b'\n') {
+        if bytes.is_empty() {
+            continue;
+        }
         if bytes.len() != LENGTH {
             return None;
         }
-        let mut uid = [0u8; LENGTH];
-        uid.copy_from_slice(bytes);
-        Some(Self::new(uid))
+        let mut id = 0usize;
+        for &b in bytes {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            id = id * 10 + (b - b'0') as usize;
+        }
+        counts[id] += 1;
     }
-
-    fn from_lines(s: &str) -> Option<Vec<Self>> {
-        s.lines().map(Self::from_str).collect()
-    }
-
-    fn to_u64(self) -> u64 {
-        let s = self.uid.iter().map(|&b| b as char).collect::<String>();
-        s.parse::<u64>().expect("should be a number")
-    }
-}
-
-fn frequency<const LENGTH: usize>(ids: &[Id<LENGTH>]) -> HashMap<Id<LENGTH>, usize> {
-    let mut freq = HashMap::with_capacity(ids.len());
-    for id in ids {
-        freq.entry(*id).and_modify(|count| *count += 1).or_insert(1);
-    }
-    freq
-}
-
-fn most_common<const LENGTH: usize>(freq: HashMap<Id<LENGTH>, usize>) -> Vec<Id<LENGTH>> {
-    let mut entries: Vec<(&Id<LENGTH>, &usize)> = freq.iter().collect();
-    entries.sort_unstable_by(|a, b| b.1.cmp(a.1));
-    entries.into_iter().take(3).map(|(a, _)| *a).collect()
-}
-
-fn least_common<const LENGTH: usize>(freq: HashMap<Id<LENGTH>, usize>) -> Vec<Id<LENGTH>> {
-    let mut entries: Vec<(&Id<LENGTH>, &usize)> = freq.iter().collect();
-    entries.sort_unstable_by(|a, b| a.1.cmp(b.1));
-    entries.into_iter().take(3).map(|(a, _)| *a).collect()
+    Some(counts)
 }
 
 enum Commonality {
@@ -64,21 +29,38 @@ enum Commonality {
     Most,
 }
 
-fn solve<const LENGTH: usize>(input: &str, common: Commonality) -> Option<u64> {
-    let ids = Id::<LENGTH>::from_lines(input)?;
-
-    let freq = frequency::<LENGTH>(&ids);
-
-    let best = match common {
-        Commonality::Most => most_common(freq),
-        Commonality::Least => least_common(freq),
+/// The 3 ids whose counts rank best under `better`, scanning ids in ascending
+/// order. `better` is strict, so on equal counts the smaller id keeps its place.
+/// Ids with a count of 0 are absent from the input and never selected.
+fn top3(counts: &[u16; SLOTS], better: impl Fn(u16, u16) -> bool) -> Option<[usize; 3]> {
+    let mut best: [Option<(usize, u16)>; 3] = [None; 3];
+    for (id, &c) in counts.iter().enumerate() {
+        if c == 0 {
+            continue;
+        }
+        // Insert before the first slot this count strictly beats (or the first
+        // empty slot), shifting the rest down so displaced entries keep their order.
+        if let Some(i) = best
+            .iter()
+            .position(|slot| slot.is_none_or(|(_, cur)| better(c, cur)))
+        {
+            best[i..].rotate_right(1);
+            best[i] = Some((id, c));
+        }
+    }
+    let [Some(a), Some(b), Some(c)] = best else {
+        return None;
     };
+    Some([a.0, b.0, c.0])
+}
 
-    let ids_int = best.into_iter().map(|mc| mc.to_u64()).collect::<Vec<u64>>();
-
-    let res = ids_int.iter().product::<u64>();
-
-    Some(res)
+fn solve<const LENGTH: usize>(input: &str, common: Commonality) -> Option<u64> {
+    let counts = count::<LENGTH>(input)?;
+    let ids = match common {
+        Commonality::Most => top3(&counts, |a, b| a > b),
+        Commonality::Least => top3(&counts, |a, b| a < b),
+    }?;
+    Some(ids.iter().map(|&id| id as u64).product())
 }
 
 pub fn part_one(input: &str) -> Option<u64> {
@@ -109,5 +91,19 @@ mod tests {
             Commonality::Least,
         );
         assert_eq!(result, Some(193050));
+    }
+
+    #[test]
+    fn ties_at_cutoff_prefer_smaller_id() {
+        // 50 x3; 40, 30, 20 x2 (tie for 2nd/3rd); 10 x1
+        let input = "50\n40\n30\n20\n50\n40\n30\n20\n50\n10\n";
+        assert_eq!(solve::<2>(input, Commonality::Most), Some(50 * 20 * 30));
+    }
+
+    #[test]
+    fn least_common_ignores_absent_ids() {
+        // 11 x1, 12 x1, 13 x2, 14 x3; ids 00..=10 never appear
+        let input = "11\n12\n13\n13\n14\n14\n14";
+        assert_eq!(solve::<2>(input, Commonality::Least), Some(11 * 12 * 13));
     }
 }
