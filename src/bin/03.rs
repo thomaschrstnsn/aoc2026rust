@@ -1,160 +1,173 @@
 advent_of_code::solution!(3);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cell {
-    Ground,
-    Tree,
+/// A grid line (row, column or diagonal) as a bitset, padded with K zero words
+/// so a K-word window starting anywhere inside the line never reads past it.
+type Line<const K: usize> = [[u64; K]; 2];
+
+fn set<const K: usize>(line: &mut Line<K>, b: usize) {
+    line.as_flattened_mut()[b / 64] |= 1 << (b % 64);
 }
 
-#[derive(Debug)]
+/// The K words of `line` starting at bit `start`: bit `i` of the result is bit
+/// `start + i` of the line.
+#[inline]
+fn window<const K: usize>(line: &Line<K>, start: usize) -> [u64; K] {
+    let words = line.as_flattened();
+    let (ws, bs) = (start / 64, start % 64);
+    // `(hi << 1) << (63 - bs)` is `hi << (64 - bs)` without overflowing at bs == 0.
+    std::array::from_fn(|i| words[i + ws] >> bs | (words[i + ws + 1] << 1) << (63 - bs))
+}
+
+/// Popcount of `m` restricted to bits `0..hi`.
+#[inline]
+fn count_below<const K: usize>(m: [u64; K], hi: usize) -> usize {
+    let mut res = 0;
+    for (i, mut w) in m.into_iter().enumerate() {
+        let base = i * 64;
+        if base >= hi {
+            break;
+        }
+        if hi < base + 64 {
+            w &= (1u64 << (hi - base)) - 1;
+        }
+        res += w.count_ones() as usize;
+    }
+    res
+}
+
 struct Grid {
-    cells: Vec<Cell>,
     width: usize,
     height: usize,
+    /// Tree coordinates in reading order.
+    trees: Vec<(usize, usize)>,
 }
 
 impl From<&str> for Grid {
+    /// Treats the input as a flat `(width + 1)`-stride buffer (lines end in
+    /// `\n`) and scans it 64 bytes at a time for `#`, which is sparse.
     fn from(s: &str) -> Self {
-        let cells = s
-            .lines()
-            .flat_map(|line| {
-                line.chars().map(|c| match c {
-                    '.' => Cell::Ground,
-                    '#' => Cell::Tree,
-                    _ => panic!("Invalid character in input: {}", c),
-                })
-            })
-            .collect::<Vec<_>>();
-        let width = s.lines().next().unwrap().len();
-        let height = s.lines().count();
+        let bytes = s.trim_end_matches('\n').as_bytes();
+        let width = bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(bytes.len());
+        let stride = width + 1;
+        let height = bytes.len().div_ceil(stride);
+        assert_eq!(bytes.len(), height * stride - 1, "ragged input");
+
+        let mut trees = Vec::new();
+        for (c, chunk) in bytes.chunks(64).enumerate() {
+            let (mut hash, mut bad) = (0u64, false);
+            for (i, &b) in chunk.iter().enumerate() {
+                hash |= ((b == b'#') as u64) << i;
+                bad |= !matches!(b, b'#' | b'.' | b'\n');
+            }
+            assert!(!bad, "invalid character in input");
+            while hash != 0 {
+                let pos = c * 64 + hash.trailing_zeros() as usize;
+                trees.push((pos % stride, pos / stride));
+                hash &= hash - 1;
+            }
+        }
         Self {
-            cells,
             width,
             height,
+            trees,
         }
     }
+}
+
+/// Runs `$f::<K>` with K the number of 64-bit words needed for the longest line.
+macro_rules! dispatch {
+    ($self:ident, $f:ident) => {
+        match $self.width.max($self.height).div_ceil(64) {
+            0 | 1 => $self.$f::<1>(),
+            2 => $self.$f::<2>(),
+            3 => $self.$f::<3>(),
+            4 => $self.$f::<4>(),
+            n => unimplemented!("grids longer than 256 ({n} words)"),
+        }
+    };
 }
 
 impl Grid {
-    fn is_tree(&self, c: Coord) -> bool {
-        if c.x >= self.width || c.y >= self.height {
-            return false;
+    fn rows<const K: usize>(&self) -> Vec<Line<K>> {
+        let mut rows = vec![[[0; K]; 2]; self.height];
+        for &(x, y) in &self.trees {
+            set(&mut rows[y], x);
         }
-        let index = c.y * self.width + c.x;
-        matches!(self.cells[index], Cell::Tree)
+        rows
     }
 
+    /// Axis-aligned squares: for every pair of rows `d` apart, the columns with a
+    /// tree in both rows are `common`; a square of side `d` is a pair of such
+    /// columns also `d` apart, i.e. a set bit in `common & (common >> d)`.
     fn regular_square_count(&self) -> usize {
+        dispatch!(self, regular_square_count_k)
+    }
+
+    fn regular_square_count_k<const K: usize>(&self) -> usize {
+        let rows = self.rows::<K>();
         let mut res = 0;
-
-        for x in 0..self.width {
-            for y in 0..self.height {
-                if !self.is_tree(Coord { x, y }) {
-                    continue;
+        for (y, top) in rows.iter().enumerate() {
+            for (d, btm) in rows[y + 1..].iter().enumerate().map(|(i, r)| (i + 1, r)) {
+                let mut common: Line<K> = [[0; K]; 2];
+                for i in 0..K {
+                    common[0][i] = top[0][i] & btm[0][i];
                 }
-                let max_x = self.width - x;
-                let max_y = self.height - y;
-                let max_size = max_x.min(max_y);
-                for size in 1..max_size {
-                    let top_right = Coord { x: x + size, y };
-                    let btm_left = Coord { x, y: y + size };
-                    let btm_right = Coord {
-                        x: x + size,
-                        y: y + size,
-                    };
-
-                    if self.is_tree(top_right) && self.is_tree(btm_left) && self.is_tree(btm_right)
-                    {
-                        res += 1;
-                    }
-                }
+                let shifted = window(&common, d);
+                let m = std::array::from_fn(|i| common[0][i] & shifted[i]);
+                res += count_below::<K>(m, K * 64);
             }
         }
-
         res
     }
 
-    fn rotated_coord_top_right(c: Coord, size: usize, rot: usize) -> Option<Coord> {
-        let x = (c.x + size).checked_sub(rot)?;
-        let y = c.y + rot;
-        Some(Coord { x, y })
-    }
-
-    fn rotated_coord_btm_left(c: Coord, size: usize, rot: usize) -> Option<Coord> {
-        let x = c.x.checked_sub(rot)?;
-        let y = (c.y + size).checked_sub(rot)?;
-        Some(Coord { x, y })
-    }
-
-    fn rotated_coord_btm_right(c: Coord, size: usize, rot: usize) -> Option<Coord> {
-        let x = (c.x + size).checked_sub(rot * 2)?;
-        let y = c.y + size;
-        Some(Coord { x, y })
-    }
-
+    /// Any square has exactly one side vector `(dx, dy)` with `dx > 0, dy >= 0`,
+    /// so each square is counted once as tree `p` plus that vector: corners
+    /// `q = p + (dx, dy)`, `p + (-dy, dx)` and `q + (-dy, dx)`.
+    ///
+    /// For fixed `p` and `dy`, as `dx` varies those three corners walk along a
+    /// row, a column and a `(+1, +1)` diagonal respectively. Storing every line
+    /// as a bitset turns all `dx` at once into `popcount(row & col & diag)`.
     fn rotated_square_count(&self) -> usize {
+        dispatch!(self, rotated_square_count_k)
+    }
+
+    fn rotated_square_count_k<const K: usize>(&self) -> usize {
+        let (w, h) = (self.width, self.height);
+        let rows = self.rows::<K>(); // row y, bit x
+        let mut cols = vec![[[0; K]; 2]; w]; // column x, bit y
+        let mut diags = vec![[[0; K]; 2]; w + h]; // diagonal x - y + h, bit x
+        for &(x, y) in &self.trees {
+            set(&mut cols[x], y);
+            set(&mut diags[x + h - y], x);
+        }
+
         let mut res = 0;
-
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let here = Coord { x, y };
-                if !self.is_tree(here) {
-                    continue;
-                }
-
-                let max_x = self.width - x;
-                let max_y = self.height - y;
-                let max_size = max_x.max(max_y);
-                for size in 1..max_size {
-                    for rot in 0..size {
-                        let top_right = Self::rotated_coord_top_right(Coord { x, y }, size, rot);
-
-                        if let Some(top_right) = top_right
-                            && self.is_tree(top_right)
-                        {
-                            let btm_left = Self::rotated_coord_btm_left(Coord { x, y }, size, rot);
-                            if let Some(btm_left) = btm_left
-                                && self.is_tree(btm_left)
-                            {
-                                let btm_right =
-                                    Self::rotated_coord_btm_right(Coord { x, y }, size, rot);
-                                if let Some(btm_right) = btm_right
-                                    && self.is_tree(btm_right)
-                                {
-                                    res += 1;
-                                }
-                            }
-                        }
-                    }
-                }
+        for &(px, py) in &self.trees {
+            // Corner p + (-dy, dx) needs dy <= px; corner q + (-dy, dx) needs
+            // py + dy + dx < h; q needs px + dx < w.
+            for dy in 0..=px.min(h - 1 - py) {
+                let qy = py + dy;
+                let q = window(&rows[qy], px);
+                let c = window(&cols[px - dy], py);
+                let d = window(&diags[px - dy + h - qy], px - dy);
+                let mut m: [u64; K] = std::array::from_fn(|i| q[i] & c[i] & d[i]);
+                m[0] &= !1; // dx = 0 is p itself
+                res += count_below::<K>(m, (h - qy).min(w - px));
             }
         }
         res
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Coord {
-    x: usize,
-    y: usize,
-}
-
-impl std::fmt::Display for Coord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "({},{})", self.x, self.y)
     }
 }
 
 pub fn part_one(input: &str) -> Option<usize> {
-    let grid = Grid::from(input);
-
-    Some(grid.regular_square_count())
+    Some(Grid::from(input).regular_square_count())
 }
 
 pub fn part_two(input: &str) -> Option<usize> {
-    let grid = Grid::from(input);
-
-    Some(grid.rotated_square_count())
+    Some(Grid::from(input).rotated_square_count())
 }
 
 #[cfg(test)]
