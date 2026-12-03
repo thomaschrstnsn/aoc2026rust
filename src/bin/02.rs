@@ -1,13 +1,13 @@
 advent_of_code::solution!(2);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Color {
     Red,
-    Orange,
-    Yellow,
-    Green,
-    Blue,
     Violet,
+    Blue,
+    Green,
+    Yellow,
+    Orange,
 }
 
 impl Color {
@@ -34,6 +34,17 @@ impl Color {
     }
 }
 
+fn optimize(input: &str) -> String {
+    let mut input = input
+        .trim()
+        .bytes()
+        .map(|c| c.into())
+        .collect::<Vec<Color>>();
+    input.sort_unstable();
+
+    input.iter().map(|c| Into::<char>::into(*c)).collect()
+}
+
 impl From<u8> for Color {
     fn from(c: u8) -> Self {
         match c {
@@ -48,6 +59,19 @@ impl From<u8> for Color {
     }
 }
 
+impl From<Color> for char {
+    fn from(c: Color) -> Self {
+        match c {
+            Color::Red => 'r',
+            Color::Orange => 'o',
+            Color::Yellow => 'y',
+            Color::Green => 'g',
+            Color::Blue => 'b',
+            Color::Violet => 'v',
+        }
+    }
+}
+
 pub fn part_one(input: &str) -> Option<usize> {
     let mut current = Color::Red;
     let mut total_distance = 0;
@@ -58,17 +82,14 @@ pub fn part_one(input: &str) -> Option<usize> {
         let next = Color::from(b);
         let distance = current.distance_to(&next);
         total_distance += distance;
-        // println!(
-        //     "Distance from {:?} to {:?} is {}. Total {}",
-        //     current, next, distance, total_distance
-        // );
         current = next;
     }
     Some(total_distance)
 }
 
 pub fn part_two(input: &str) -> Option<usize> {
-    None
+    let optimized = optimize(input);
+    part_one(&optimized)
 }
 
 #[cfg(test)]
@@ -117,9 +138,30 @@ mod tests {
         assert_eq!(result, Some(35));
     }
 
+    fn assert_optimize(input: &str, expected: &str) {
+        let result = optimize(input);
+        assert_eq!(
+            result, expected,
+            "Optimize of {} should be {}, but got {}",
+            input, expected, result
+        );
+    }
+
     #[test]
-    fn test_part_two() {
-        let result = part_two(&advent_of_code::template::read_file("examples", DAY));
-        assert_eq!(result, None);
+    fn test_optimize() {
+        assert_optimize("rybryb", "rrbbyy");
+        assert_optimize("vrvbvg", "rvvvbg");
+    }
+
+    #[test]
+    fn test_part_two_1() {
+        let result = part_two("groovyyoyo");
+        assert_eq!(result, Some(55));
+    }
+
+    #[test]
+    fn test_part_two_2() {
+        let result = part_two("roygbvroygbvroygbv");
+        assert_eq!(result, Some(103));
     }
 }
